@@ -18,10 +18,11 @@ package main
 
 import (
 	"fmt"
+	mycmd "github.com/gernotfeichter/alp/cmd"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
-	mycmd "github.com/gernotfeichter/alp/cmd"
 
 	"github.com/magiconair/properties/assert"
 	log "github.com/sirupsen/logrus"
@@ -29,6 +30,10 @@ import (
 
 // test the alp init command
 func Test_main_init(t *testing.T) {
+	if os.Geteuid() != 0 || os.Getuid() != 0 {
+		t.Skip("alp init requires real root; skipping privileged integration test")
+	}
+
 	// given
 	filePath := fmt.Sprintf("/tmp/common-auth-pathed-%s", time.Now())
 	cmd := exec.Command("cp", "test/resources/common-auth-before-patch", filePath)
@@ -44,7 +49,7 @@ func Test_main_init(t *testing.T) {
 	if err != nil {
 		log.Fatalf("Could not run init command: %s %s", output, err)
 	}
-	
+
 	// then
 	// check backup file
 	backupFile := filePath + mycmd.BackupSuffix
