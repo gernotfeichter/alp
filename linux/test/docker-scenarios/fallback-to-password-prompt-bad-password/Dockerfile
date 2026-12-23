@@ -1,6 +1,6 @@
 # This Dockerfile is only used for testing
 
-FROM golang:1.25
+FROM golang:1.26
 
 # Set destination for COPY
 WORKDIR /ws

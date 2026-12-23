@@ -23,13 +23,26 @@ RUN go generate ./... && \
 RUN go mod download
 RUN CGO_ENABLED=0 GOOS=linux go build -o /usr/sbin/alp
 
+# Build a local mock android server that grants auth for the fast endpoint.
+# Non-root/setgid alp invocations intentionally ignore mockSuccess flags and
+# config overrides, so a real protocol exchange is needed for this happy path.
+COPY test/docker-scenarios/parallel-first-outcome-wins/mock/ test/docker-scenarios/parallel-first-outcome-wins/mock/
+RUN go build -o /usr/sbin/alp-mock ./test/docker-scenarios/parallel-first-outcome-wins/mock/
+
 # Test
 RUN useradd test
 COPY test/docker-scenarios/happy-path-mocked/alp.yaml /etc/alp/alp.yaml
 COPY test/resources/common-auth /etc/pam.d/common-auth
 USER test
-# this is the main line to be tested here
-RUN su root
+# This is the main line to be tested here: the mock server answers the alp
+# auth request via pam_exec, so su root must succeed.
+RUN /usr/sbin/alp-mock & \
+    MOCK_PID=$! ; \
+    sleep 1 ; \
+    su root ; \
+    rc=$? ; \
+    kill "$MOCK_PID" 2>/dev/null || true ; \
+    [ "$rc" -eq 0 ] || { echo "ERROR: authentication did not succeed"; exit 1 ; }
 
 # the following is only there to satisfy vscode/linting
 CMD ["/usr/sbin/alp"]

@@ -1,1 +1,7 @@
-mockSuccess: true
+# Used only by the happy-path-mocked test scenario.
+# The password/key must match the one used by the mock server in
+# test/docker-scenarios/parallel-first-outcome-wins/mock/main.go.
+key: test-key-parallel-first-outcome
+pbkdf2Iterations: 15000
+targets:
+  - 127.0.0.1:18082
