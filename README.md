@@ -48,7 +48,7 @@ In a terminal, perform the following steps:
    ```
    cd /tmp
    PACKAGE_FILE="alp_${ARCH}.tar.gz"
-   wget "https://github.com/gernotfeichter/alp/releases/download/1.2.0/${PACKAGE_FILE}"
+   wget "https://github.com/gernotfeichter/alp/releases/download/2.0.0/${PACKAGE_FILE}"
    tar -xvf "${PACKAGE_FILE}"
 
    # create the group if it does not exist yet (use your distro's equivalent)
