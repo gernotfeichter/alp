@@ -40,16 +40,29 @@ In a terminal, perform the following steps:
    ARCH=Linux_x86_64
    ```
    ⚠ Really choose one, do not execute all of the commands above!
-2. Download and Install your package
+2. Download and install your package
+
+   `alp` uses a dedicated `alp` system group. The installed binary is setgid
+   (not setuid root), so PAM can execute it as an ordinary user while only the
+   alp group can read the shared secret in `/etc/alp/alp.yaml`.
    ```
    cd /tmp
    PACKAGE_FILE="alp_${ARCH}.tar.gz"
    wget "https://github.com/gernotfeichter/alp/releases/download/1.2.0/${PACKAGE_FILE}"
    tar -xvf "${PACKAGE_FILE}"
-   sudo install -o root -g root -m 4755 ./alp /usr/sbin/alp
+
+   # create the group if it does not exist yet (use your distro's equivalent)
+   sudo groupadd --system alp || true
+
+   sudo install -o root -g alp -m 2755 ./alp /usr/sbin/alp
+   sudo install -d -o root -g alp -m 0750 /etc/alp
    ```
 3. Initialize alp
-   
+
+   ⚠ `alp init` must be run as real root (uid and euid 0). It writes
+   `/etc/alp/alp.yaml` atomically as `root:alp 0640` and does not print the
+   generated secret.
+
    ⚠ Replace the `<IP>` parameter below with the IP:Port values from your android device in below code snippet.
    Hint: You find these in the settings screen of the [android app - alp](#android)!
    ```
@@ -61,45 +74,67 @@ In a terminal, perform the following steps:
    ```
    sudo alp init
    ```
-4. Now proceed with the [android](#android) part!
+4. Add the PAM line directly (no sudo, no setuid root):
+   ```
+   auth sufficient pam_exec.so stdout /usr/sbin/alp auth
+   ```
+   This line must be placed in the PAM stacks you want alp to participate in,
+   for example `/etc/pam.d/system-auth`, `/etc/pam.d/common-auth`, `sudo`,
+   `login`, or your display manager service.
+5. Now proceed with the [android](#android) part!
 
 ## nixos
 
-1. Install the alp package as system package inside the `/etc/nixos/configuration.nix` file:
-   ```
-   environment.systemPackages = with pkgs; [
-     alp
-   ];
-   ```
-2. Also add this to /etc/nixos/configuration.nix and honor the code comments:
-   ```
-   # replace yourusername by your user and optionally add additional users you wanto to use alp for:
-   security.sudo.extraRules = [ {
-      users = [ "yourusername" ];
-      commands = [ {
-         command = "{pkgs.alp}/bin/alp";
-         options = [ "SETENV" "NOPASSWD" ];
-      } ];
-   }];
+1. Install the alp package and create a dedicated `alp` group. Nix store files
+   cannot carry setgid bits, so PAM must use a security wrapper. Do **not** add
+   a sudoers rule and do **not** run alp through sudo from PAM.
+   ```nix
+   { config, pkgs, lib, ... }:
+   {
+     environment.systemPackages = [ pkgs.alp ];
 
-   # now choose the pam files you want to modify, e.g. If you like to use alp for sudo and login (as used by lightdm):
-   security.pam.services.sudo.text = pkgs.lib.mkDefault( pkgs.lib.mkBefore(
-   ''
-   # https://github.com/gernotfeichter/alp
-   auth    sufficient      pam_exec.so stdout  ${pkgs.sudo}/bin/sudo ${pkgs.alp}/bin/alp auth
+     users.groups.alp = { };
 
-   ''
-   ));
-   security.pam.services.login.text = pkgs.lib.mkDefault( pkgs.lib.mkBefore(
-   ''
-   # https://github.com/gernotfeichter/alp
-   auth    sufficient      pam_exec.so stdout  ${pkgs.sudo}/bin/sudo ${pkgs.alp}/bin/alp auth
+     systemd.tmpfiles.rules = [
+       "d /etc/alp 0750 root alp -"
+     ];
 
-   ''
-   ));
+     security.wrappers.alp = {
+       source = "${pkgs.alp}/bin/alp";
+       owner = "root";
+       group = "alp";
+       setuid = false;
+       setgid = true;
+       permissions = "u+rx,g+x,o+x";
+     };
+
+     # Generate /etc/alp/alp.yaml as root:alp 0640 from a root-managed key file.
+     # See the hypnix module for a complete activation-script example.
+     system.activationScripts.alpConfig.text = ''
+       mkdir -p /etc/alp
+       chown root:alp /etc/alp
+       chmod 0750 /etc/alp
+       # write /etc/alp/alp.yaml atomically with mode 0640 and owner root:alp
+     '';
+
+     security.pam.services.sudo.text = lib.mkDefault (lib.mkBefore ''
+       # https://github.com/gernotfeichter/alp
+       auth sufficient pam_exec.so stdout /run/wrappers/bin/alp auth
+     '');
+     security.pam.services.login.text = lib.mkDefault (lib.mkBefore ''
+       # https://github.com/gernotfeichter/alp
+       auth sufficient pam_exec.so stdout /run/wrappers/bin/alp auth
+     '');
+   }
    ```
-3. Initialize alp
-   
+   Add the same PAM line to every service that should use alp, for example
+   `sddm`, `dux-greeter`, or `greetd`.
+
+2. Initialize alp
+
+   ⚠ `alp init` requires real root and never prints the generated secret. It
+   writes `/etc/alp/alp.yaml` atomically as `root:alp 0640`.
+
    ⚠ Replace the `<IP>` parameter below with the IP:Port values from your android device in below code snippet.
    Hint: You find these in the settings screen of the [android app - alp](#android)!
    ```
@@ -111,7 +146,7 @@ In a terminal, perform the following steps:
    ```
    sudo alp init
    ```
-4. Now proceed with the [android](#android) part!
+3. Now proceed with the [android](#android) part!
 
 ## android
 1. Download the [android app - alp](https://play.google.com/store/apps/details?id=io.github.gernotfeichter.alp).
@@ -198,6 +233,22 @@ On 99% of installations, that will be a password prompt.
 - The level of security will depend on the level of security of your android device.
 - pre shared key based encyption (aes 256 gcm pbkdf2) is used to protect the communication between your smartphone and your linux machine.
 - Your linux passwords are NOT transferred to or known by your android device.
+
+## local privilege / threat model
+- `/etc/alp/alp.yaml` contains a shared secret. It must be `root:alp 0640` in
+  a `root:alp 0750` directory, so only root and processes with the alp group
+  can read it. Ordinary users cannot read the file directly.
+- The alp binary/wrapper is setgid `alp` and executable by others so non-root
+  PAM consumers can run the fixed auth flow without being members of the alp
+  group. It confers the alp group only for that execution.
+- Do **not** make alp setuid root and do **not** grant unrestricted sudo. A
+  setgid-only wrapper is sufficient to read the config and removes the
+  local-root-escalation chain.
+- Non-real-root invocations ignore caller-controlled config paths, targets,
+  keys, mock-success and iteration overrides; they always use
+  `/etc/alp/alp.yaml` with compiled-in safe behavior.
+- `alp init` and all mutating commands require real root (uid and euid 0), and
+  init never prints the generated key.
 
 ## lazy auth mode
 

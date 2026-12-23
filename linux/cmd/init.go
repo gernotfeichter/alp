@@ -45,17 +45,23 @@ var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "(re-) initialize alp",
 	Long: `Re-generates a new alp config file (default location: /etc/alp/alp.yaml).
-Since this file also contains a randomly generated default key, that will also be ge-generated.
+Since this file also contains a randomly generated default key, that will also be re-generated.
 
-To change only the key, rather directly edit said config file.
-Furthemore, this prints the generated config to stdout.
-The main purpose of printing is convenience: Every time you (re-) intialize alp, you will want
-to update your password on the android side as well!
+The secret key is deliberately not printed. The config is written atomically
+as root:alp 0640 in a root:alp 0750 directory so that the setgid PAM wrapper
+can read it while ordinary users cannot.
 
-If using the default config file location (recommended), this command needs to be executed as root!
+If using the default config file location (recommended), this command must be
+executed as real root (uid and euid 0). Setuid/setgid invocations are refused.
 
 Warning: This will overwrite the existing alp config file (if it exists).`,
 	Run: func(_ *cobra.Command, _ []string) {
+		// Configuration changes are administrative operations. A setgid PAM
+		// wrapper must never be able to reach this code path.
+		if err := requireRealRootAction("init"); err != nil {
+			log.Fatal(err)
+		}
+
 		// init
 		rootArgs := ini.Init()
 		err := viper.Unmarshal(&initArgs)
@@ -66,17 +72,11 @@ Warning: This will overwrite the existing alp config file (if it exists).`,
 		//
 		// ALP Config file
 		//
-		// delete old config
-		err = os.Remove(rootArgs.Config)
-		if err != nil {
-			log.Warn(err)
-		}
-		// prepare new config
 		templateVariables := map[string]interface{}{
 			"Key":     random.RandSeq(32),
 			"Targets": initArgs.Target,
 		}
-		log.Tracef("%v", templateVariables)
+		log.Trace("generated a new secret key; value intentionally omitted from logs")
 		t, err := template.New("defaultConfigFileTemplate").Parse(defaultConfigFileAlpTemplate)
 		if err != nil {
 			log.Fatal(err)
@@ -86,14 +86,22 @@ Warning: This will overwrite the existing alp config file (if it exists).`,
 			log.Fatal(err)
 		}
 		defaultConfigFileContent := buf.String()
-		// write new config
-		fileMode := os.FileMode(int(0600))
-		err = myfilepath.CreateFileWithPath(rootArgs.Config, defaultConfigFileContent, fileMode)
+
+		uid, gid, err := myfilepath.LookupIDs("root", "alp")
 		if err != nil {
-			log.Warnf("Hint: You may need to run this command as root or with sudo!")
+			log.Fatalf("cannot resolve root:alp for the alp config: %s", err)
+		}
+		err = myfilepath.SecureCreateFileWithPath(
+			rootArgs.Config,
+			defaultConfigFileContent,
+			os.FileMode(0640),
+			uid,
+			gid,
+		)
+		if err != nil {
 			log.Fatal(err)
 		}
-		log.Infof("created the file (%s): \n%s", rootArgs.Config, defaultConfigFileContent)
+		log.Infof("created the alp config at %s (secret key not printed)", rootArgs.Config)
 
 		//
 		// PAM Config file(s)
@@ -112,9 +120,8 @@ Warning: This will overwrite the existing alp config file (if it exists).`,
 		}
 
 		if !patched {
-			log.Warnf("Did no patch any of the files: %s. This could be because they are already patched. Otherwise, the output above may provide more info! On some distributions, e.g. nix-os, this can be safely ignored.", initArgs.PamConfigFile)
+			log.Warnf("Did not patch any of the files: %s. This could be because they are already patched. Otherwise, the output above may provide more info! On some distributions, e.g. nix-os, this can be safely ignored.", initArgs.PamConfigFile)
 		}
-
 	},
 }
 
@@ -244,7 +251,6 @@ func createBackup(srcPath, destPath string) error {
 	if err != nil {
 		return err
 	}
-
 	_, err = io.Copy(destFile, srcFile)
 	if err != nil {
 		return err
